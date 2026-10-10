@@ -1,0 +1,7 @@
+package com.terranova.model;
+
+/** Kinds of in-app notification. */
+public enum NotificationType {
+    BOOKING_CREATED, PAYMENT_SUCCESS, PAYMENT_FAILED, BOOKING_CANCELLED, REFUND, REMINDER,
+    CHECKED_IN, CHARGING_STARTED, CHARGING_COMPLETED, COMPLAINT_UPDATE, WALLET
+}
