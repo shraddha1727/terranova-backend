@@ -305,7 +305,7 @@ next request then waits about a minute for a cold start. Two pingers prevent tha
 | | What | Setup |
 |---|---|---|
 | **In the app** | `KeepAliveScheduler` calls `GET /api/public/ping` on the service's own public URL every 10 minutes | None on Render — it uses `RENDER_EXTERNAL_URL`, which Render sets automatically. Locally it is off |
-| **GitHub Actions** | `.github/workflows/keep-alive.yml` calls the same endpoint every 10 minutes — this also wakes the service after a redeploy or restart, which the app can't do for itself | Repo → Settings → Secrets and variables → Actions → **Variables** → add `BACKEND_URL` = `https://<your-service>.onrender.com` |
+| **GitHub Actions** | `.github/workflows/keep-alive.yml` calls the same endpoint every 10 minutes — this also wakes the service after a redeploy or restart, which the app can't do for itself | None — it pings `https://terranova-backend-61q4.onrender.com` by default. To change it, add a repository variable `BACKEND_URL` (Settings → Secrets and variables → Actions → Variables) |
 
 `/api/public/ping` is public and touches no database, so it is cheap to call.
 

@@ -5,8 +5,8 @@
 # half — it also wakes the service back up after a redeploy or restart, which a sleeping
 # instance can't do for itself.
 #
-# Setup (once): GitHub repo → Settings → Secrets and variables → Actions → Variables →
-#   New repository variable  BACKEND_URL = https://<your-service>.onrender.com
+# The deployed URL is the default below. To point it elsewhere, add a repository
+# variable BACKEND_URL (Settings → Secrets and variables → Actions → Variables).
 #
 # Notes: GitHub may run scheduled jobs a few minutes late under load, and it pauses
 # scheduled workflows in repos with no commits for 60 days (re-enable from the
@@ -25,10 +25,10 @@ jobs:
     steps:
       - name: Ping /api/public/ping
         env:
-          BACKEND_URL: ${{ vars.BACKEND_URL }}
+          BACKEND_URL: ${{ vars.BACKEND_URL || 'https://terranova-backend-61q4.onrender.com' }}
         run: |
           if [ -z "$BACKEND_URL" ]; then
-            echo "::error::Set the BACKEND_URL repository variable (Settings → Secrets and variables → Actions → Variables)."
+            echo "::error::No backend URL configured."
             exit 1
           fi
           url="${BACKEND_URL%/}/api/public/ping"
