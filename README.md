@@ -296,3 +296,22 @@ E-mails are optional and asynchronous.
   change password.
 - `SecurityWebMvcTest` (`@WebMvcTest`): no token returns 401, user calling an admin API returns 403, admin returns 200, public stations, validation `details`,
   deactivated-user token rejected, CORS preflight for a LAN origin.
+
+## Keeping the Render deployment awake
+
+Render's free plan spins a web service down after 15 minutes without traffic, and the
+next request then waits about a minute for a cold start. Two pingers prevent that:
+
+| | What | Setup |
+|---|---|---|
+| **In the app** | `KeepAliveScheduler` calls `GET /api/public/ping` on the service's own public URL every 10 minutes | None on Render — it uses `RENDER_EXTERNAL_URL`, which Render sets automatically. Locally it is off |
+| **GitHub Actions** | `.github/workflows/keep-alive.yml` calls the same endpoint every 10 minutes — this also wakes the service after a redeploy or restart, which the app can't do for itself | Repo → Settings → Secrets and variables → Actions → **Variables** → add `BACKEND_URL` = `https://<your-service>.onrender.com` |
+
+`/api/public/ping` is public and touches no database, so it is cheap to call.
+
+Overrides: `KEEPALIVE_URL` (ping a different address) and `KEEPALIVE_INTERVAL_MS`
+(default `600000`, keep it under 15 minutes).
+
+Free-plan limit: Render gives 750 free instance hours per month per workspace. One
+service kept awake all month uses ~744, so this is fine for one service — but other
+free services in the same workspace share that allowance.

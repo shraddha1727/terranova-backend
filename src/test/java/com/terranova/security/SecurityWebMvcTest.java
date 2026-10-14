@@ -2,6 +2,7 @@ package com.terranova.security;
 
 import com.terranova.controller.AdminController;
 import com.terranova.controller.BookingController;
+import com.terranova.controller.PublicController;
 import com.terranova.controller.StationController;
 import com.terranova.dto.response.ReportResponses.DashboardResponse;
 import com.terranova.model.Role;
@@ -40,7 +41,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Verifies URL security rules and the contract error JSON without needing MongoDB. */
-@WebMvcTest(controllers = {AdminController.class, StationController.class, BookingController.class})
+@WebMvcTest(controllers = {AdminController.class, StationController.class, BookingController.class,
+        PublicController.class})
 @Import({SecurityConfig.class, SecurityErrorWriter.class, JwtService.class})
 class SecurityWebMvcTest {
 
@@ -131,6 +133,14 @@ class SecurityWebMvcTest {
     void stationsArePublic() throws Exception {
         mvc.perform(get("/api/stations"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void keepAlivePingIsPublic() throws Exception {
+        mvc.perform(get("/api/public/ping"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ok"))
+                .andExpect(jsonPath("$.time").isNotEmpty());
     }
 
     @Test
