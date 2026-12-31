@@ -1,48 +1,156 @@
 # TERRANOVA Backend
 
-REST API for **TERRANOVA – Smart EV Charging & Station Management System**.
-Java 17 · Spring Boot 3.5 · Spring Data MongoDB · Spring Security (stateless JWT + BCrypt).
+**REST API for TERRANOVA, a smart EV charging and station management platform: station discovery, slot booking, payments, wallet, QR check-in and simulated charging sessions.**
 
-The API follows the shared contract in [`../API_CONTRACT.md`](../API_CONTRACT.md), which the web
-(`terranova-web`) and mobile (`terranova-mobile`) clients also use.
+[![Java 17](https://img.shields.io/badge/Java-17-ED8B00?logo=openjdk&logoColor=white)](https://adoptium.net/)
+[![Spring Boot 3.5](https://img.shields.io/badge/Spring_Boot-3.5-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
+[![Spring Security](https://img.shields.io/badge/Spring_Security-JWT_%2B_BCrypt-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
+[![MongoDB](https://img.shields.io/badge/MongoDB-Spring_Data-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![Razorpay](https://img.shields.io/badge/Razorpay-test_mode-0C2451?logo=razorpay&logoColor=white)](https://razorpay.com/)
+[![Docker](https://img.shields.io/badge/Docker-multi--stage-2496ED?logo=docker&logoColor=white)](./Dockerfile)
+[![Deployed on Render](https://img.shields.io/badge/Render-live-46E3B7?logo=render&logoColor=black)](https://terranova-backend-61q4.onrender.com/api/public/stats)
+
+**Live API:** <https://terranova-backend-61q4.onrender.com/api/public/stats> (free Render instance; the first request after idle can take about a minute)
+**Frontend:** [terranova-frontend](https://github.com/shraddha1727/terranova-frontend) (React + Vite, live at <https://terranova-frontend-wheat.vercel.app>)
 
 ---
 
-## 1. Prerequisites
+## Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Key engineering decisions](#key-engineering-decisions)
+- [Screenshots](#screenshots)
+- [Prerequisites](#prerequisites)
+- [Configuration](#configuration)
+- [Build, test and run](#build-test-and-run)
+- [Demo credentials](#demo-credentials)
+- [API reference](#api-reference)
+- [Architecture](#architecture)
+- [Tests](#tests)
+- [Deployment](#deployment)
+- [Limitations and roadmap](#limitations-and-roadmap)
+- [Author](#author)
+
+---
+
+## Overview
+
+EV drivers need to know which charging point is free, reserve it for a specific window, pay for
+it and prove at the station that the slot is theirs; operators need to manage stations and
+points, see utilisation and revenue, and handle complaints. Doing this with phone calls or a
+first-come-first-served queue wastes both the driver's time and the operator's capacity.
+
+This service is the backend for that workflow. It exposes a stateless JSON API consumed by the
+React web app (and designed for a mobile client): drivers search stations by city or distance,
+book 30 to 240 minute slots with server-side conflict detection, pay through Razorpay, a
+paise-denominated wallet or a mock gateway, check in with an 8-character code or QR, and run a
+time-accelerated charging session. A one-minute scheduler expires unpaid holds, completes
+finished bookings and sends reminders; admins get dashboards, aggregation-based reports and a
+PDF GST invoice per booking. The codebase is layered Controller -> Service -> Repository with
+constructor injection, and the business rules are covered by unit and MockMvc tests that run
+without a database.
+
+---
+
+## Features
+
+- Station and charging-point discovery with status, city, text and lat/lng (Haversine) filters
+- Per-point daily availability and slot booking with overlap detection (409 on conflict)
+- Booking lifecycle `PENDING_PAYMENT -> CONFIRMED -> CHECKED_IN -> CHARGING -> COMPLETED`, plus cancellation and refunds
+- Three payment paths: Razorpay Checkout (order + HMAC signature verification), wallet debit, mock UPI/card
+- Wallet with atomic debits, top-ups and a full transaction ledger
+- QR / code check-in for owners and admins, with a 15-minute pre-start window
+- Simulated charging sessions with live kWh, state of charge and ETA
+- Notifications (stored) and optional asynchronous e-mail
+- PDF GST tax invoice per booking (OpenPDF), with a REFUNDED watermark where applicable
+- Admin: dashboard KPIs, stations/points CRUD, users, bookings, payments, complaints, feedback, revenue and utilisation reports
+- Demo data seeder and a Render keep-alive pinger
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Language / runtime | Java 17 |
+| Framework | Spring Boot 3.5.7 (Web, Validation, Mail, Scheduling) |
+| Persistence | Spring Data MongoDB, `MongoTemplate` aggregations, auto-created indexes |
+| Security | Spring Security, stateless JWT (JJWT 0.12, HS256), BCrypt |
+| Payments | Razorpay REST API via Spring `RestClient` (no SDK), pluggable `PaymentGateway` interface |
+| Documents | OpenPDF for invoices |
+| Tests | JUnit 5, Mockito, `@WebMvcTest` + `spring-security-test` |
+| Build / deploy | Maven wrapper, multi-stage Dockerfile (Temurin 17 JRE), Render blueprint (`render.yaml`), GitHub Actions keep-alive |
+
+---
+
+## Key engineering decisions
+
+- **Stateless JWT with per-request user re-check (`security/`).** `SecurityConfig` sets
+  `SessionCreationPolicy.STATELESS`, whitelists only register/login, `/public/**` and `GET`
+  station/point reads, and requires `ADMIN` for `/admin/**`. `JwtAuthenticationFilter` validates
+  the HS256 token (24 h expiry, claims `sub`, `email`, `role`) and then reloads the user from
+  MongoDB, so deactivating an account cuts off access on the very next request rather than at
+  token expiry. 401/403 bodies are JSON in the same error format as every other error.
+- **Payment providers behind interfaces (`service/payment/`).** `PaymentGateway` is specialised
+  into `DirectChargeGateway` (`MockPaymentGateway`) and `CheckoutGateway`
+  (`RazorpayPaymentGateway`). Services depend only on the interfaces, so adding Stripe or PayU is
+  one new class. Razorpay signatures are verified with `hex(HMAC-SHA256(orderId|paymentId))`
+  using a constant-time comparison in `RazorpaySignature`, and a stored `GatewayOrder` ties each
+  order to its owner and purpose before `verify` is accepted.
+- **Overdraft-proof wallet.** Balances are stored as integer paise and every debit is a single
+  `findAndModify` with the condition `balancePaise >= amount`, so concurrent requests cannot take
+  the balance negative. Each change is also written to `wallet_transactions`.
+- **Booking conflicts and refunds as pure domain rules.** `Booking.overlaps()` and
+  `Booking.holdsSlot()` live on the entity; `BookingService` treats a `PENDING_PAYMENT` booking
+  as holding its slot for 15 minutes, and `RefundService` routes a refund to the wallet, to
+  Razorpay (falling back to the wallet if the gateway call fails) or to a mock `REFUNDED` mark
+  depending on how the booking was paid.
+- **Charging simulation that stores inputs, not state.** `ChargingSessionCalculator` is a pure,
+  unit-tested class; a session persists only its start time, SoC and power, and every read
+  recomputes `energyKwh = min(powerKw x 0.9 x realHours x SESSION_SPEED, capacity x (100 - startSoc)/100)`.
+  There is no background loop to drift out of sync.
+- **A single `@Scheduled` job for lifecycle housekeeping (`scheduler/BookingScheduler`).** Every
+  60 seconds it auto-stops finished sessions, cancels unpaid holds older than 15 minutes, completes
+  bookings whose slot ended and sends one 30-minute reminder per booking. Each sub-job is wrapped
+  so one failure does not stop the others.
+- **Reads without joins.** Booking and payment documents snapshot user, station and point names at
+  write time, and the dashboard and report endpoints are `MongoTemplate` aggregation pipelines
+  (`$group`, `$cond`, `$dateToString`), with indexes declared on the documents and auto-created.
+- **Keeping a free Render instance warm.** `KeepAliveScheduler` pings the service's own
+  `RENDER_EXTERNAL_URL` every 10 minutes, and `.github/workflows/keep-alive.yml` does the same from
+  outside so the service also wakes after a redeploy. See [Deployment](#deployment).
+
+---
+
+## Screenshots
+
+Screenshots coming soon.
+
+<!-- add images under docs/screenshots and reference them here -->
+
+---
+
+## Prerequisites
 
 | Tool | Version | Notes |
 |---|---|---|
 | JDK | 17+ | `java -version` |
 | Maven | not needed | use the bundled wrapper `./mvnw` (Windows: `mvnw.cmd`) |
-| MongoDB | 6.x / 7.x / 8.x | local install, portable zip, Docker or MongoDB Atlas |
+| MongoDB | 6.x / 7.x / 8.x | any one of the options below |
 
-### Running MongoDB
+Pick one way to run MongoDB:
 
-**Option A – local MongoDB Community Server (Windows installer)**
-Install from https://www.mongodb.com/try/download/community with "Run as a service" ticked.
-It listens on `mongodb://localhost:27017`, which is the app's default.
-
-**Option B – portable zip (no admin rights)**
-```bash
-# download mongodb-windows-x86_64-7.0.x.zip from https://fastdl.mongodb.org/windows/ and unzip it
-mkdir -p ~/mongo-data
-./mongodb-win32-x86_64-windows-7.0.25/bin/mongod.exe --dbpath ~/mongo-data --port 27017
-```
-
-**Option C – Docker**
-```bash
-docker run -d --name terranova-mongo -p 27017:27017 mongo:7
-```
-
-**Option D – MongoDB Atlas (cloud)**
-Create a free cluster, add a database user and allow your IP, then set
-`MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>.mongodb.net/terranova?retryWrites=true&w=majority`.
+- **Local install:** [MongoDB Community Server](https://www.mongodb.com/try/download/community) on `mongodb://localhost:27017` (the app's default).
+- **Docker:** `docker run -d --name terranova-mongo -p 27017:27017 mongo:7`
+- **Atlas:** create a free cluster and set `MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>.mongodb.net/terranova?retryWrites=true&w=majority`.
 
 ---
 
-## 2. Configuration (`.env` file or environment variables)
+## Configuration
 
-Copy `.env.example` to `.env` in this folder (it is gitignored) and fill in what you need. The app loads it
+Settings come from a `.env` file or from environment variables. Copy `.env.example` to `.env` in this folder (it is gitignored) and fill in what you need. The app loads it
 through `spring.config.import=optional:file:.env[.properties]`. Real environment variables override it.
 Run the app from the `terranova-backend` folder so the `.env` file is found.
 
@@ -54,7 +162,7 @@ Run the app from the `terranova-backend` folder so the `.env` file is found.
 | `SESSION_SPEED` | `10` | Charging simulation speed-up (10 simulated hours per real hour) |
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM` | *(empty)*, 587 | Optional SMTP e-mail. Without `MAIL_HOST`, e-mails are skipped and logged |
 | `PORT` | `8080` | HTTP port. The server binds to `0.0.0.0` so phones on the same Wi-Fi can reach it |
-| `CORS_ALLOWED_ORIGINS` | *(empty)* | Extra comma-separated origin patterns in addition to the contract's list |
+| `CORS_ALLOWED_ORIGINS` | *(empty)* | Extra comma-separated origin patterns in addition to the built-in list (see Security below) |
 | `SEED_ENABLED` | `true` | Seed demo data on start-up (only when the `users` collection is empty) |
 
 All settings are in `src/main/resources/application.properties`. Secrets are never sent to clients;
@@ -85,7 +193,7 @@ E-mails are sent asynchronously for PAYMENT_SUCCESS, REMINDER, BOOKING_CANCELLED
 
 ---
 
-## 3. Build, test and run
+## Build, test and run
 
 ```bash
 cd terranova-backend
@@ -110,7 +218,9 @@ To reset the demo data, drop the `terranova` database (or just the `users` colle
 
 ---
 
-## 4. Demo credentials (seeded)
+## Demo credentials
+
+These accounts are created by `DataSeeder` on first start-up (when `SEED_ENABLED=true` and the `users` collection is empty). They are development defaults published in this repository; change or disable them before any real deployment.
 
 | Role | Email | Password |
 |---|---|---|
@@ -132,9 +242,12 @@ The 30-minute REMINDER notification for this booking is sent by the scheduler wi
 
 ---
 
-## 5. Endpoint overview
+## API reference
 
-All paths are prefixed with `/api`. Full request and response shapes are in `API_CONTRACT.md`.
+All paths are prefixed with `/api`. The request and response shapes (field names, enums, error format) are the
+shared contract between this service and the [terranova-frontend](https://github.com/shraddha1727/terranova-frontend)
+client; the DTO records in `src/main/java/com/terranova/dto/` are the source of truth, and the frontend mirrors the
+enums in its `src/lib/constants.js`.
 
 | Area | Endpoints | Access |
 |---|---|---|
@@ -153,7 +266,7 @@ All paths are prefixed with `/api`. Full request and response shapes are in `API
 
 Booking lifecycle: `PENDING_PAYMENT → CONFIRMED → CHECKED_IN → CHARGING → COMPLETED`, or `CANCELLED` (only from PENDING_PAYMENT or CONFIRMED).
 
-Errors always use the contract format:
+Errors always use one JSON format:
 ```json
 { "timestamp": "2026-10-09T13:00:00", "status": 409, "error": "Conflict", "message": "Slot already booked" }
 ```
@@ -168,7 +281,7 @@ curl -s "http://localhost:8080/api/stations?lat=19.07&lng=72.87"
 
 ---
 
-## 6. Architecture
+## Architecture
 
 ```
 com.terranova
@@ -264,7 +377,7 @@ E-mails are optional and asynchronous.
   `/admin/**` requires ADMIN. Everything else requires authentication.
 - CORS: `http://localhost:5173`, `http://localhost:8081`, `http://localhost:19006`, `http://192.168.*.*:*`.
 
-**Behaviour the contract leaves open**
+**Edge-case behaviour (decided in this service)**
 - `GET /stations` without a `status` filter hides INACTIVE stations (ACTIVE and MAINTENANCE are shown). `GET /admin/stations` returns all.
 - Bookings can only be made on ACTIVE stations and on points that are not OUT_OF_SERVICE (400 otherwise).
 - `GET /bookings/{id}` or cancelling another user's booking returns 403.
@@ -281,9 +394,9 @@ E-mails are optional and asynchronous.
 
 ---
 
-## 7. Tests
+## Tests
 
-`./mvnw test` runs 77 tests, none of which need MongoDB:
+`./mvnw test` runs the unit and MockMvc suites below; none of them need MongoDB:
 - `BookingServiceTest` (Mockito): amount calculation and rounding; overlap conflicts (including CHECKED_IN and CHARGING); adjacent slots allowed;
   expired-pending slots freed; duration and start-time validation; cancel rules (30-minute cutoff, refund routing, ownership, admin override);
   check-in window, wrong code, unknown code returns 404, and notifications.
@@ -296,8 +409,19 @@ E-mails are optional and asynchronous.
   change password.
 - `SecurityWebMvcTest` (`@WebMvcTest`): no token returns 401, user calling an admin API returns 403, admin returns 200, public stations, validation `details`,
   deactivated-user token rejected, CORS preflight for a LAN origin.
+- `KeepAliveSchedulerTest`: the Render keep-alive pinger.
 
-## Keeping the Render deployment awake
+---
+
+## Deployment
+
+The API is deployed on Render as a Docker web service, described by `render.yaml`:
+
+- `Dockerfile` is a two-stage build: Maven + Temurin 17 compiles the jar (`-DskipTests`; tests run in CI or locally), and a slim `eclipse-temurin:17-jre` image runs it with `-XX:MaxRAMPercentage=75 -XX:+UseSerialGC` to fit the free tier's memory.
+- `render.yaml` sets the health check to `/api/public/stats`, auto-generates `JWT_SECRET`, and marks `MONGODB_URI`, `CORS_ALLOWED_ORIGINS` and the Razorpay keys as dashboard-only secrets (`sync: false`), so nothing sensitive is committed.
+- `server.port=${PORT:8080}` lets Render inject the port.
+
+### Keeping the Render deployment awake
 
 Render's free plan spins a web service down after 15 minutes without traffic, and the
 next request then waits about a minute for a cold start. Two pingers prevent that:
@@ -313,5 +437,23 @@ Overrides: `KEEPALIVE_URL` (ping a different address) and `KEEPALIVE_INTERVAL_MS
 (default `600000`, keep it under 15 minutes).
 
 Free-plan limit: Render gives 750 free instance hours per month per workspace. One
-service kept awake all month uses ~744, so this is fine for one service — but other
+service kept awake all month uses ~744, so this is fine for one service, but other
 free services in the same workspace share that allowance.
+
+---
+
+## Limitations and roadmap
+
+- **Charging is simulated.** There is no OCPP or hardware integration; `ChargingSessionCalculator` models energy delivery from the point's rated power and `SESSION_SPEED`. Talking to real chargers is the obvious next step.
+- **Razorpay is test-mode only.** Live keys would work with the same code, but webhooks are not handled; payment state depends on the client calling `verify`. Adding a webhook endpoint would make confirmation independent of the browser.
+- **Single-instance scheduler.** `BookingScheduler` and `KeepAliveScheduler` assume one running instance. Horizontal scaling would need a distributed lock (for example ShedLock) or a leader election.
+- **Development JWT secret fallback.** When `JWT_SECRET` is unset the app uses a built-in development key. It must be set in any shared deployment (Render generates one automatically via `render.yaml`).
+- **Seeded demo credentials** are public in this repository and should be disabled (`SEED_ENABLED=false`) or rotated outside of demos.
+- **Tests cover services and security, not repositories.** Aggregation pipelines in `ReportService` and `StationService` are exercised manually; Testcontainers-based integration tests would close that gap.
+- **No OpenAPI document yet.** The endpoint table above is maintained by hand; `springdoc-openapi` would generate it from the controllers.
+
+---
+
+## Author
+
+Built by [Shraddha](https://github.com/shraddha1727).
